@@ -1,22 +1,12 @@
 "use server";
 
-import { db } from "@/lib/prisma";
-import { auth } from "@clerk/nextjs/server";
+import { getAdminDb } from "@/lib/firebase/admin";
+import { requireUser } from "@/lib/auth";
+import { serializeDoc } from "@/lib/firestore";
 import { generateGeminiText } from "@/lib/gemini";
 
 export async function generateQuiz() {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-    select: {
-      industry: true,
-      skills: true,
-    },
-  });
-
-  if (!user) throw new Error("User not found");
+  const user = await requireUser();
 
   const prompt = `
     Generate 10 technical interview questions for a ${
@@ -53,14 +43,8 @@ export async function generateQuiz() {
 }
 
 export async function saveQuizResult(questions, answers, score) {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-  });
-
-  if (!user) throw new Error("User not found");
+  const user = await requireUser();
+  const db = getAdminDb();
 
   const questionResults = questions.map((q, index) => ({
     question: q.question,
@@ -70,10 +54,8 @@ export async function saveQuizResult(questions, answers, score) {
     explanation: q.explanation,
   }));
 
-  // Get wrong answers
   const wrongAnswers = questionResults.filter((q) => !q.isCorrect);
 
-  // Only generate improvement tips if there are wrong answers
   let improvementTip = null;
   if (wrongAnswers.length > 0) {
     const wrongQuestionsText = wrongAnswers
@@ -96,25 +78,25 @@ export async function saveQuizResult(questions, answers, score) {
 
     try {
       improvementTip = await generateGeminiText(improvementPrompt);
-      console.log(improvementTip);
     } catch (error) {
       console.error("Error generating improvement tip:", error);
-      // Continue without improvement tip if generation fails
     }
   }
 
   try {
-    const assessment = await db.assessment.create({
-      data: {
-        userId: user.id,
-        quizScore: score,
-        questions: questionResults,
-        category: "Technical",
-        improvementTip,
-      },
-    });
+    const now = new Date();
+    const record = {
+      userId: user.id,
+      quizScore: score,
+      questions: questionResults,
+      category: "Technical",
+      improvementTip,
+      createdAt: now,
+      updatedAt: now,
+    };
 
-    return assessment;
+    const docRef = await db.collection("assessments").add(record);
+    return { id: docRef.id, ...record };
   } catch (error) {
     console.error("Error saving quiz result:", error);
     throw new Error("Failed to save quiz result");
@@ -122,26 +104,18 @@ export async function saveQuizResult(questions, answers, score) {
 }
 
 export async function getAssessments() {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-  });
-
-  if (!user) throw new Error("User not found");
+  const user = await requireUser();
+  const db = getAdminDb();
 
   try {
-    const assessments = await db.assessment.findMany({
-      where: {
-        userId: user.id,
-      },
-      orderBy: {
-        createdAt: "asc",
-      },
-    });
+    const snap = await db
+      .collection("assessments")
+      .where("userId", "==", user.id)
+      .get();
 
-    return assessments;
+    return snap.docs
+      .map(serializeDoc)
+      .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
   } catch (error) {
     console.error("Error fetching assessments:", error);
     throw new Error("Failed to fetch assessments");
