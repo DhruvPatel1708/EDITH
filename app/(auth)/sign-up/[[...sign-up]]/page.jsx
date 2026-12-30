@@ -1,5 +1,10 @@
-import { SignUp } from "@clerk/nextjs";
+import { Suspense } from "react";
+import AuthForm from "@/components/auth-form";
 
 export default function Page() {
-  return <SignUp />;
+  return (
+    <Suspense fallback={null}>
+      <AuthForm mode="sign-up" />
+    </Suspense>
+  );
 }

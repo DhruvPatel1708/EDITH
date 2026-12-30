@@ -1,30 +1,37 @@
-import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse } from "next/server";
 
-const isProtectedRoute = createRouteMatcher([
-  "/dashboard(.*)",
-  "/resume(.*)",
-  "/interview(.*)",
-  "/ai-cover-letter(.*)",
-  "/onboarding(.*)",
-]);
+const SESSION_COOKIE_NAME = "edith_session";
 
-export default clerkMiddleware(async (auth, req) => {
-  const { userId } = await auth();
+const PROTECTED_PREFIXES = [
+  "/dashboard",
+  "/resume",
+  "/interview",
+  "/ai-cover-letter",
+  "/onboarding",
+];
 
-  if (!userId && isProtectedRoute(req)) {
-    const { redirectToSignIn } = await auth();
-    return redirectToSignIn();
+function isProtectedPath(pathname) {
+  return PROTECTED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
+}
+
+export function middleware(req) {
+  const { pathname } = req.nextUrl;
+  const sessionCookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+
+  if (!sessionCookie && isProtectedPath(pathname)) {
+    const signInUrl = new URL("/sign-in", req.url);
+    signInUrl.searchParams.set("redirect", pathname);
+    return NextResponse.redirect(signInUrl);
   }
 
   return NextResponse.next();
-});
+}
 
 export const config = {
   matcher: [
-    // Skip Next.js internals and all static files, unless found in search params
     "/((?!_next|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
-    // Always run for API routes
     "/(api|trpc)(.*)",
   ],
 };

@@ -1,36 +1,39 @@
 "use server";
 
-import { db } from "@/lib/prisma";
-import { auth } from "@clerk/nextjs/server";
+import { getAdminDb } from "@/lib/firebase/admin";
+import { requireUser } from "@/lib/auth";
+import { serializeDoc } from "@/lib/firestore";
 import { generateGeminiText } from "@/lib/gemini";
 import { revalidatePath } from "next/cache";
 
 export async function saveResume(content) {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-  });
-
-  if (!user) throw new Error("User not found");
+  const user = await requireUser();
+  const db = getAdminDb();
 
   try {
-    const resume = await db.resume.upsert({
-      where: {
-        userId: user.id,
-      },
-      update: {
-        content,
-      },
-      create: {
-        userId: user.id,
-        content,
-      },
-    });
+    const resumeRef = db.collection("resumes").doc(user.id);
+    const existing = await resumeRef.get();
+    const now = new Date();
 
+    if (existing.exists) {
+      await resumeRef.update({
+        content,
+        updatedAt: now,
+      });
+    } else {
+      await resumeRef.set({
+        userId: user.id,
+        content,
+        atsScore: null,
+        feedback: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    const updatedSnap = await resumeRef.get();
     revalidatePath("/resume");
-    return resume;
+    return serializeDoc(updatedSnap);
   } catch (error) {
     console.error("Error saving resume:", error);
     throw new Error("Failed to save resume");
@@ -38,34 +41,15 @@ export async function saveResume(content) {
 }
 
 export async function getResume() {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
+  const user = await requireUser();
+  const db = getAdminDb();
+  const resumeSnap = await db.collection("resumes").doc(user.id).get();
 
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-  });
-
-  if (!user) throw new Error("User not found");
-
-  return await db.resume.findUnique({
-    where: {
-      userId: user.id,
-    },
-  });
+  return resumeSnap.exists ? serializeDoc(resumeSnap) : null;
 }
 
 export async function improveWithAI({ current, type }) {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
-
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-    include: {
-      industryInsight: true,
-    },
-  });
-
-  if (!user) throw new Error("User not found");
+  const user = await requireUser();
 
   const prompt = `
     As an expert resume writer, improve the following ${type} description for a ${user.industry} professional.

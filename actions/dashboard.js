@@ -1,7 +1,8 @@
 "use server";
 
-import { db } from "@/lib/prisma";
-import { auth } from "@clerk/nextjs/server";
+import { getAdminDb } from "@/lib/firebase/admin";
+import { requireUser } from "@/lib/auth";
+import { serializeDoc } from "@/lib/firestore";
 import { generateGeminiText } from "@/lib/gemini";
 
 export const generateAIInsights = async (industry) => {
@@ -32,32 +33,29 @@ export const generateAIInsights = async (industry) => {
 };
 
 export async function getIndustryInsights() {
-  const { userId } = await auth();
-  if (!userId) throw new Error("Unauthorized");
+  const user = await requireUser();
 
-  const user = await db.user.findUnique({
-    where: { clerkUserId: userId },
-    include: {
-      industryInsight: true,
-    },
-  });
-
-  if (!user) throw new Error("User not found");
-
-  // If no insights exist, generate them
-  if (!user.industryInsight) {
-    const insights = await generateAIInsights(user.industry);
-
-    const industryInsight = await db.industryInsight.create({
-      data: {
-        industry: user.industry,
-        ...insights,
-        nextUpdate: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      },
-    });
-
-    return industryInsight;
+  if (!user.industry) {
+    throw new Error("User industry is not set");
   }
 
-  return user.industryInsight;
+  const db = getAdminDb();
+  const insightRef = db.collection("industryInsights").doc(user.industry);
+  const insightSnap = await insightRef.get();
+
+  if (!insightSnap.exists) {
+    const insights = await generateAIInsights(user.industry);
+    const now = new Date();
+    const record = {
+      industry: user.industry,
+      ...insights,
+      lastUpdated: now,
+      nextUpdate: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+    };
+
+    await insightRef.set(record);
+    return { id: user.industry, ...record };
+  }
+
+  return serializeDoc(insightSnap);
 }
